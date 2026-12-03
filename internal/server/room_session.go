@@ -1,8 +1,11 @@
 package server
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jwwsjlm/douyinLive/v2"
@@ -395,6 +398,21 @@ func (r *Room) handleDouyinEventForClients(clients []*Client, event *douyinLive.
 		} else {
 			if r.unknown {
 				r.logger.Debug("未知消息类型", "room_id", r.id, "method", eventData.Method, "payload_len", len(eventData.Payload))
+				// 未注册 method 的原始 payload 透传：proto 里没有 OnCamRecognition 的定义，
+				// 解析不出来就整条丢弃，导致"上场提醒"的人脸通道永远收不到数据。
+				// 这里把原始 payload 以 base64 推给下游（Node 侧已能按 payloadB64 解），
+				// 只放行 OnCam 这一条，避免把全部未知消息推下去刷流量。
+				if strings.Contains(eventData.Method, "OnCamRecognition") {
+					if raw, mErr := json.Marshal(map[string]any{
+						"type":       "message",
+						"method":     eventData.Method,
+						"payloadB64": base64.StdEncoding.EncodeToString(eventData.Payload),
+					}); mErr == nil {
+						r.broadcastToClients(clients, raw)
+					} else {
+						r.logger.Warn("OnCam 原始消息编码失败", "room_id", r.id, "err", mErr)
+					}
+				}
 			}
 			return
 		}
