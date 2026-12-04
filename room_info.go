@@ -11,6 +11,12 @@ import (
 
 	"github.com/codeGROOVE-dev/retry"
 	"github.com/tidwall/gjson"
+
+	"bytes"
+	"github.com/andybalholm/brotli"
+	"io"
+
+	"github.com/jwwsjlm/req/v3"
 )
 
 // roomInfoSnapshot 保存房间信息的一致性快照。
@@ -695,6 +701,29 @@ func (dl *DouyinLive) fetchLivePageState() error {
 	return dl.fetchLivePageStateWithContext(ctx)
 }
 
+// responseLivePageBody 读取直播页响应体。
+// 页面请求带 Accept-Encoding: br 时传输量约 89 KB（解压后仍约 1 MB），
+// 这里按 Content-Encoding 判断是否需要手工 brotli 解压；
+// 若客户端已自动解压，则原样返回 body。
+func responseLivePageBody(resp *req.Response) (string, error) {
+	body, err := responseString(resp)
+	if err != nil {
+		return "", err
+	}
+	if resp == nil || !strings.Contains(strings.ToLower(resp.GetHeader("Content-Encoding")), "br") {
+		return body, nil
+	}
+	raw, rawErr := responseBytes(resp)
+	if rawErr != nil || len(raw) == 0 {
+		return body, nil
+	}
+	decoded, decErr := io.ReadAll(brotli.NewReader(bytes.NewReader(raw)))
+	if decErr != nil || len(decoded) == 0 {
+		return body, nil
+	}
+	return string(decoded), nil
+}
+
 func (dl *DouyinLive) fetchLivePageStateWithContext(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -709,7 +738,7 @@ func (dl *DouyinLive) fetchLivePageStateWithContext(ctx context.Context) error {
 
 	headers := map[string]string{
 		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-		"Accept-Encoding": "identity",
+		"Accept-Encoding": "br",
 		"Cookie":          dl.getCookieString(),
 		"Referer":         "https://live.douyin.com/",
 		"User-Agent":      dl.userAgent,
@@ -726,7 +755,7 @@ func (dl *DouyinLive) fetchLivePageStateWithContext(ctx context.Context) error {
 	if resp == nil {
 		return errors.New("empty live page response")
 	}
-	body, err := responseString(resp)
+	body, err := responseLivePageBody(resp)
 	if err != nil {
 		return err
 	}
